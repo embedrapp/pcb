@@ -137,6 +137,12 @@ pub fn ensure_workspace_stdlib_symlink(workspace_root: &Path) -> Result<()> {
     )
 }
 
+/// Ensure the workspace cache link exists.
+///
+/// Creates <workspace_root>/.pcb/cache as a symlink to ~/.pcb/cache.
+/// On Windows, falls back to a junction when symlink creation requires
+/// privileges that the current process does not have.
+/// This provides stable workspace-relative paths in generated files.
 pub fn ensure_workspace_cache_symlink(workspace_root: &Path) -> Result<()> {
     if workspace_root == dirs::home_dir().expect("Cannot determine home directory") {
         return Ok(());
@@ -147,7 +153,9 @@ pub fn ensure_workspace_cache_symlink(workspace_root: &Path) -> Result<()> {
 }
 
 fn ensure_symlink(target: &Path, link: &Path) -> Result<()> {
-    let linked = || std::fs::read_link(link).is_ok_and(|cur| cur == target);
+    let linked = || cache_link_points_to(link, target);
+    // A concurrent command may relink between our removal and creation: take
+    // its link if it points at `target`, otherwise replace it again.
     for _ in 0..3 {
         if linked() {
             return Ok(());
@@ -155,13 +163,9 @@ fn ensure_symlink(target: &Path, link: &Path) -> Result<()> {
         if let Some(parent) = link.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let _ = std::fs::remove_file(link);
-        let _ = std::fs::remove_dir_all(link);
-        #[cfg(unix)]
-        let created = std::os::unix::fs::symlink(target, link);
-        #[cfg(windows)]
-        let created = std::os::windows::fs::symlink_dir(target, link);
-        match created {
+        remove_workspace_cache_entry(link)?;
+
+        match create_workspace_cache_link(target, link) {
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             result => {
                 return result.with_context(|| {
@@ -177,6 +181,88 @@ fn ensure_symlink(target: &Path, link: &Path) -> Result<()> {
         target.display()
     );
     Ok(())
+}
+
+fn paths_equal(left: &std::path::Path, right: &std::path::Path) -> bool {
+    if left == right {
+        return true;
+    }
+
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn cache_link_points_to(workspace_cache: &std::path::Path, home_cache: &std::path::Path) -> bool {
+    if let Ok(target) = std::fs::read_link(workspace_cache)
+        && paths_equal(&target, home_cache)
+    {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        if junction::exists(workspace_cache).unwrap_or(false)
+            && let Ok(target) = junction::get_target(workspace_cache)
+        {
+            return paths_equal(&target, home_cache);
+        }
+    }
+
+    false
+}
+
+fn remove_workspace_cache_entry(workspace_cache: &std::path::Path) -> std::io::Result<()> {
+    let metadata = match std::fs::symlink_metadata(workspace_cache) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+
+    #[cfg(windows)]
+    {
+        if junction::exists(workspace_cache).unwrap_or(false) {
+            return junction::delete(workspace_cache);
+        }
+    }
+
+    if metadata.file_type().is_symlink() {
+        return std::fs::remove_file(workspace_cache)
+            .or_else(|_| std::fs::remove_dir(workspace_cache));
+    }
+
+    if metadata.is_dir() {
+        std::fs::remove_dir_all(workspace_cache)
+    } else {
+        std::fs::remove_file(workspace_cache)
+    }
+}
+
+#[cfg(unix)]
+fn create_workspace_cache_link(
+    home_cache: &std::path::Path,
+    workspace_cache: &std::path::Path,
+) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(home_cache, workspace_cache)
+}
+
+#[cfg(windows)]
+fn create_workspace_cache_link(
+    home_cache: &std::path::Path,
+    workspace_cache: &std::path::Path,
+) -> std::io::Result<()> {
+    match std::os::windows::fs::symlink_dir(home_cache, workspace_cache) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if err.raw_os_error() == Some(1314)
+                || err.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            let _ = remove_workspace_cache_entry(workspace_cache);
+            junction::create(home_cache, workspace_cache)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub fn ensure_source_repo(repo_url: &str) -> Result<PathBuf> {
@@ -257,27 +343,19 @@ mod tests {
         let conn = index.conn();
         conn.execute(
             "INSERT INTO remote_packages VALUES (?1, ?2, ?3)",
-            params![
-                "code.diode.computer/diode/registry",
-                "components/LED",
-                "0.1.0"
-            ],
+            params!["github.com/diodeinc/registry", "components/LED", "0.1.0"],
         )?;
         conn.execute(
             "INSERT INTO remote_packages VALUES (?1, ?2, ?3)",
             params![
-                "code.diode.computer/diode/registry",
+                "github.com/diodeinc/registry",
                 "components/JST/BM04B",
                 "0.2.0"
             ],
         )?;
         conn.execute(
             "INSERT INTO remote_packages VALUES (?1, ?2, ?3)",
-            params![
-                "code.diode.computer/diode/registry",
-                "components/JST",
-                "0.3.0"
-            ],
+            params!["github.com/diodeinc/registry", "components/JST", "0.3.0"],
         )?;
         conn.execute(
             "INSERT INTO remote_packages VALUES (?1, ?2, ?3)",
@@ -290,29 +368,29 @@ mod tests {
         drop(conn);
 
         let dep = index
-            .find_remote_package("code.diode.computer/diode/registry/components/LED/LED.zen")?
+            .find_remote_package("github.com/diodeinc/registry/components/LED/LED.zen")?
             .unwrap();
         assert_eq!(
             dep.module_path,
-            "code.diode.computer/diode/registry/components/LED"
+            "github.com/diodeinc/registry/components/LED"
         );
         assert_eq!(dep.version, "0.1.0");
 
         let dep = index
-            .find_remote_package("code.diode.computer/diode/registry/components/JST/BM04B/x.zen")?
+            .find_remote_package("github.com/diodeinc/registry/components/JST/BM04B/x.zen")?
             .unwrap();
         assert_eq!(
             dep.module_path,
-            "code.diode.computer/diode/registry/components/JST/BM04B"
+            "github.com/diodeinc/registry/components/JST/BM04B"
         );
         assert_eq!(dep.version, "0.2.0");
 
         let dep = index
-            .find_remote_package("code.diode.computer/diode/registry/components/JST/OTHER/x.zen")?
+            .find_remote_package("github.com/diodeinc/registry/components/JST/OTHER/x.zen")?
             .unwrap();
         assert_eq!(
             dep.module_path,
-            "code.diode.computer/diode/registry/components/JST"
+            "github.com/diodeinc/registry/components/JST"
         );
         assert_eq!(dep.version, "0.3.0");
 
@@ -328,9 +406,7 @@ mod tests {
         // Verify cache miss without triggering remote discovery/network.
         assert!(
             index
-                .find_remote_package_cached(
-                    "code.diode.computer/diode/registry/modules/foo/bar.zen",
-                )
+                .find_remote_package_cached("github.com/diodeinc/registry/modules/foo/bar.zen",)
                 .is_none()
         );
 

@@ -35,16 +35,13 @@ enum Commands {
     },
     /// Emit the deterministic PCBA assembly report as JSON
     Assembly(AssemblyArgs),
-    /// Generate Bill of Materials (BOM)
+    /// Export a bill of materials from a local IPC-2581 file
     Bom {
         /// IPC-2581 XML file to inspect
         #[arg(value_hint = clap::ValueHint::FilePath)]
         file: PathBuf,
         #[arg(short, long, default_value = "text")]
         format: BomFormat,
-        /// Run in offline mode without fetching part availability
-        #[arg(long)]
-        offline: bool,
     },
     /// Generate the test-fixture interposer board for a board-array panel
     Interposer(InterposerArgs),
@@ -517,7 +514,6 @@ struct PopulationArgs {
     #[arg(long, value_delimiter = ',', value_name = "REFDES")]
     populate: Vec<String>,
 }
-
 pub fn execute(args: Ipc2581Args, resolution: Resolution) -> anyhow::Result<()> {
     utils::color::init_color();
 
@@ -568,11 +564,7 @@ pub fn execute(args: Ipc2581Args, resolution: Resolution) -> anyhow::Result<()> 
             })?;
             Ok(())
         }
-        Commands::Bom {
-            file,
-            format,
-            offline,
-        } => bom(&file, format, offline),
+        Commands::Bom { file, format } => bom(&file, format),
         Commands::Interposer(InterposerArgs {
             input,
             output,
@@ -613,7 +605,7 @@ pub fn execute(args: Ipc2581Args, resolution: Resolution) -> anyhow::Result<()> 
                 routed?;
             }
             if let Some(ipc_path) = ipc {
-                crate::release::export_ipc2581(&output, &ipc_path, !no_models)
+                crate::dfm::export_ipc2581(&output, &ipc_path, !no_models)
                     .context("export interposer IPC-2581")?;
                 println!("✓ Wrote IPC-2581 {}", ipc_path.display());
             }
@@ -937,7 +929,7 @@ fn build_generic_component(data: &CharacteristicsData) -> Option<GenericComponen
     }
 }
 
-fn bom(file: &Path, format: BomFormat, offline: bool) -> anyhow::Result<()> {
+fn bom(file: &Path, format: BomFormat) -> anyhow::Result<()> {
     let content = utils::file::load_ipc_file(file)?;
     let ipc = pcb_ipc2581_tools::ipc2581::Ipc2581::parse(&content)?;
     let accessor = IpcAccessor::new(&ipc);
@@ -946,24 +938,11 @@ fn bom(file: &Path, format: BomFormat, offline: bool) -> anyhow::Result<()> {
         pcb_ui::write_stdout(|writer| writer.write_all(csv.as_bytes()))?;
         return Ok(());
     }
-    let mut bom = extract_bom_from_ipc(&accessor);
-    if !offline {
-        use pcb_ui::prelude::*;
-        let file_name = file.file_name().unwrap_or_default().to_string_lossy();
-        let spinner = Spinner::builder(format!("{file_name}: Fetching availability")).start();
-        let ctx = pcb_diode_api::WorkspaceContext::from_path(file);
-        let token = pcb_diode_api::auth::get_api_token_with_context(&ctx)
-            .context("Not authenticated. Run `pcb auth login` to authenticate.")?;
-        // A BOM without sourcing data must not pass for a successful lookup.
-        pcb_diode_api::match_bom_with_context(&ctx, token.as_deref(), None, &mut bom).context(
-            "Failed to fetch availability data (use --offline for a BOM without sourcing data)",
-        )?;
-        spinner.finish();
-    }
+    let bom = extract_bom_from_ipc(&accessor);
     pcb_ui::write_stdout(|writer| match format {
         BomFormat::Json => write!(writer, "{}", bom.ungrouped_json()),
         BomFormat::Text => bom.write_table(writer),
-        BomFormat::Jlc => unreachable!("JLC output is handled before availability lookup"),
+        BomFormat::Jlc => unreachable!("JLC output is handled above"),
     })?;
     Ok(())
 }
