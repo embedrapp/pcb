@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -11,17 +10,6 @@ use jiff::{
     tz::{Offset, TimeZone},
 };
 use tar::Archive;
-use tempfile::Builder;
-use url::Url;
-
-const DIODEHUB_CREDENTIAL_CACHE_TIMEOUT_SECONDS: u64 = 55 * 60;
-const DEFAULT_DIODEHUB_HOST: &str = "code.diode.computer";
-const LEGACY_DIODEHUB_CREDENTIAL_HELPER: &str = "!pcb auth git";
-const DIODEHUB_CREDENTIAL_HELPER_CONFIG: &str = "credential.https://code.diode.computer.helper";
-const DIODEHUB_CREDENTIAL_USE_HTTP_PATH_CONFIG: &str =
-    "credential.https://code.diode.computer.useHttpPath";
-const PCB_GIT_CONFIG_INCLUDE: &str = "include.path";
-const GIT_CONFIG_NOT_FOUND: i32 = 5;
 
 static KNOWN_REPOS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
@@ -50,7 +38,6 @@ fn git(repo_root: &Path) -> Command {
 
 fn git_global_network(interactive: bool) -> anyhow::Result<Command> {
     let mut cmd = git_global();
-    add_default_diodehub_https_auth_config(&mut cmd, &credential_cache_socket()?)?;
     if !interactive {
         cmd.env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never");
@@ -62,64 +49,6 @@ fn git_network(repo_root: &Path) -> anyhow::Result<Command> {
     let mut cmd = git_global_network(false)?;
     cmd.arg("-C").arg(repo_root);
     Ok(cmd)
-}
-
-fn pcb_config_dir() -> anyhow::Result<PathBuf> {
-    let dir = match std::env::var("PCB_CONFIG_DIR") {
-        Ok(dir) => PathBuf::from(dir),
-        Err(_) => dirs::home_dir()
-            .context("Failed to get home directory")?
-            .join(".pcb"),
-    };
-    Ok(if dir.is_absolute() {
-        dir
-    } else {
-        std::env::current_dir()
-            .context("Failed to resolve PCB config directory")?
-            .join(dir)
-    })
-}
-
-fn credential_cache_socket() -> anyhow::Result<PathBuf> {
-    Ok(pcb_config_dir()?
-        .join("git-credential-cache")
-        .join("socket"))
-}
-
-fn credential_cache_helper(socket: &Path) -> anyhow::Result<String> {
-    let socket = socket
-        .to_str()
-        .context("PCB config directory is not valid UTF-8")?;
-    Ok(format!(
-        "cache --timeout={DIODEHUB_CREDENTIAL_CACHE_TIMEOUT_SECONDS} --socket={}",
-        shell_quote(socket)
-    ))
-}
-
-fn diodehub_credential_helper(host: &str) -> String {
-    format!("!pcb auth git --host={}", shell_quote(host))
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-// Preserve automatic authentication for existing Commercial users.
-fn add_default_diodehub_https_auth_config(
-    cmd: &mut Command,
-    cache_socket: &Path,
-) -> anyhow::Result<()> {
-    let cache = credential_cache_helper(cache_socket)?;
-    let helper = diodehub_credential_helper(DEFAULT_DIODEHUB_HOST);
-    for (k, v) in [
-        (DIODEHUB_CREDENTIAL_HELPER_CONFIG, ""),
-        (DIODEHUB_CREDENTIAL_HELPER_CONFIG, cache.as_str()),
-        (DIODEHUB_CREDENTIAL_HELPER_CONFIG, helper.as_str()),
-        (DIODEHUB_CREDENTIAL_USE_HTTP_PATH_CONFIG, "true"),
-    ] {
-        cmd.arg("-c").arg(format!("{k}={v}"));
-    }
-    Ok(())
 }
 
 fn check_output(out: Output) -> anyhow::Result<Output> {
@@ -207,135 +136,6 @@ pub fn init(repo_root: &Path) -> anyhow::Result<()> {
         .status()
         .context("Failed to run `git init`")?;
     anyhow::ensure!(status.success(), "`git init` failed with {status}");
-    Ok(())
-}
-
-pub fn configure_diodehub_credentials_globally(repository_url: &str) -> anyhow::Result<()> {
-    let url = Url::parse(repository_url).context("Invalid DiodeHub repository URL")?;
-    anyhow::ensure!(
-        url.scheme() == "https",
-        "DiodeHub repository URL must use HTTPS"
-    );
-    let credential_host = url
-        .host_str()
-        .context("DiodeHub repository URL must include a host")?;
-    anyhow::ensure!(
-        url.username().is_empty() && url.password().is_none(),
-        "DiodeHub repository URL must not include credentials"
-    );
-    let config_path = pcb_config_dir()?.join("gitconfig");
-    let cache_helper = credential_cache_helper(&credential_cache_socket()?)?;
-    write_pcb_git_config(
-        &config_path,
-        &url.origin().ascii_serialization(),
-        credential_host,
-        &cache_helper,
-    )?;
-    let path_str = config_path
-        .to_str()
-        .context("PCB config directory is not valid UTF-8")?;
-    unset_git_config_value(PCB_GIT_CONFIG_INCLUDE, path_str)?;
-    let mut cmd = git_global();
-    cmd.args([
-        "config",
-        "--global",
-        "--add",
-        PCB_GIT_CONFIG_INCLUDE,
-        path_str,
-    ]);
-    run_silent(cmd)?;
-    remove_legacy_diodehub_config()
-}
-
-pub fn unconfigure_diodehub_credentials_globally() -> anyhow::Result<()> {
-    clear_diodehub_credential_cache();
-    let config_path = pcb_config_dir()?.join("gitconfig");
-    let path_str = config_path
-        .to_str()
-        .context("PCB config directory is not valid UTF-8")?;
-    unset_git_config_value(PCB_GIT_CONFIG_INCLUDE, path_str)?;
-    if let Err(e) = std::fs::remove_file(&config_path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(e).context("Failed to remove PCB Git configuration");
-    }
-    remove_legacy_diodehub_config()
-}
-
-fn write_pcb_git_config(
-    config_path: &Path,
-    credential_origin: &str,
-    credential_host: &str,
-    cache_helper: &str,
-) -> anyhow::Result<()> {
-    let config_dir = config_path
-        .parent()
-        .context("PCB Git configuration must have a parent directory")?;
-    std::fs::create_dir_all(config_dir).context("Failed to create PCB config directory")?;
-    let temp_path = Builder::new()
-        .prefix(".gitconfig.")
-        .tempfile_in(config_dir)
-        .context("Failed to create temporary PCB Git configuration")?
-        .into_temp_path();
-    let helper_key = format!("credential.{credential_origin}.helper");
-    let use_http_path_key = format!("credential.{credential_origin}.useHttpPath");
-    let credential_helper = diodehub_credential_helper(credential_host);
-
-    for (key, value) in [
-        (helper_key.as_str(), ""),
-        (helper_key.as_str(), cache_helper),
-        (helper_key.as_str(), credential_helper.as_str()),
-        (use_http_path_key.as_str(), "true"),
-    ] {
-        let mut cmd = git_global();
-        cmd.args(["config", "--file"])
-            .arg(&temp_path)
-            .args(["--add", key, value]);
-        run_silent(cmd)?;
-    }
-    temp_path
-        .persist(config_path)
-        .map_err(|e| anyhow::anyhow!(e))
-        .context("Failed to persist PCB Git configuration")?;
-    Ok(())
-}
-
-fn remove_legacy_diodehub_config() -> anyhow::Result<()> {
-    let cache_helper = credential_cache_helper(&credential_cache_socket()?)?;
-    for value in ["", cache_helper.as_str(), LEGACY_DIODEHUB_CREDENTIAL_HELPER] {
-        unset_git_config_value(DIODEHUB_CREDENTIAL_HELPER_CONFIG, value)?;
-    }
-    unset_git_config_value(DIODEHUB_CREDENTIAL_USE_HTTP_PATH_CONFIG, "true")
-}
-
-pub fn clear_diodehub_credential_cache() {
-    if let Ok(socket) = credential_cache_socket() {
-        let mut arg = OsString::from("--socket=");
-        arg.push(socket);
-        let _ = git_global()
-            .args(["credential-cache"])
-            .arg(arg)
-            .arg("exit")
-            .output();
-    }
-}
-
-fn unset_git_config_value(key: &str, value: &str) -> anyhow::Result<()> {
-    let status = git_global()
-        .args([
-            "config",
-            "--global",
-            "--fixed-value",
-            "--unset-all",
-            key,
-            value,
-        ])
-        .status()
-        .context("Failed to run `git config`")?;
-    anyhow::ensure!(
-        status.success() || status.code() == Some(GIT_CONFIG_NOT_FOUND),
-        "`git config --global --unset-all {key}` failed with {status}"
-    );
     Ok(())
 }
 
@@ -1063,14 +863,6 @@ mod tests {
     }
 
     #[test]
-    fn quotes_credential_cache_socket_for_the_shell() {
-        assert_eq!(
-            shell_quote("/tmp/PCB's cache/socket"),
-            "'/tmp/PCB'\\''s cache/socket'"
-        );
-    }
-
-    #[test]
     fn repository_network_commands_are_noninteractive() {
         let command = git_network(Path::new(".")).unwrap();
         let env = |key| {
@@ -1088,19 +880,5 @@ mod tests {
             env(std::ffi::OsStr::new("GCM_INTERACTIVE")),
             Some(std::ffi::OsStr::new("never"))
         );
-    }
-
-    #[test]
-    fn process_local_auth_preserves_the_commercial_default() {
-        let mut command = git_global();
-        add_default_diodehub_https_auth_config(&mut command, Path::new("/tmp/pcb-cache")).unwrap();
-        let args = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-
-        assert!(args.iter().any(|arg| {
-            arg == "credential.https://code.diode.computer.helper=!pcb auth git --host='code.diode.computer'"
-        }));
     }
 }

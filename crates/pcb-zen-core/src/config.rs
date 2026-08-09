@@ -354,7 +354,7 @@ name = "legacy"
         let err = PcbToml::parse(
             r#"
 [packages]
-registry = "code.diode.computer/diode/registry"
+registry = "github.com/diodeinc/registry"
 "#,
         )
         .expect_err("legacy [packages] should not parse");
@@ -463,7 +463,7 @@ path = "test.zen"
 
 [dependencies]
 "github.com/diodeinc/stdlib" = "0.3.2"
-"code.diode.computer/diode/registry/reference/ti/tps54331" = { version = "^1.0.0" }
+"github.com/diodeinc/registry/reference/ti/tps54331" = { version = "^1.0.0" }
 "github.com/user/custom" = { branch = "main" }
 "github.com/user/local" = { path = "../local" }
 "#;
@@ -486,7 +486,7 @@ path = "test.zen"
         match config
             .dependencies
             .direct
-            .get("code.diode.computer/diode/registry/reference/ti/tps54331")
+            .get("github.com/diodeinc/registry/reference/ti/tps54331")
             .unwrap()
         {
             DependencySpec::Detailed(d) => {
