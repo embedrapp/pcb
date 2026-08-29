@@ -100,6 +100,64 @@ pub(crate) fn export_ipc(
     );
     let tmp = tempfile::tempdir().context("failed to create temporary DFM directory")?;
     let ipc = tmp.path().join("ipc2581.xml");
-    crate::release::export_ipc2581(pcb_file, &ipc, embed_models)?;
+    export_ipc2581(pcb_file, &ipc, embed_models)?;
     Ok((tmp, ipc))
+}
+
+/// Export IPC-2581 with KiCad, then embed the board's local 3D STEP models.
+pub(crate) fn export_ipc2581(
+    kicad_pcb_path: &Path,
+    ipc2581_path: &Path,
+    embed_models: bool,
+) -> Result<()> {
+    pcb_kicad::KiCadCliBuilder::new()
+        .command("pcb")
+        .subcommand("export")
+        .subcommand("ipc2581")
+        .arg("--output")
+        .arg(ipc2581_path.to_string_lossy())
+        .arg("--bom-col-int-id")
+        .arg("Path")
+        .arg("--bom-col-mfg-pn")
+        .arg("Mpn")
+        .arg("--bom-col-mfg")
+        .arg("Manufacturer")
+        .arg(kicad_pcb_path.to_string_lossy())
+        .run()
+        .context("Failed to generate IPC-2581 file")?;
+
+    if !embed_models {
+        return Ok(());
+    }
+
+    let ipc_xml = std::fs::read_to_string(ipc2581_path).with_context(|| {
+        format!(
+            "Failed to read exported IPC-2581 {}",
+            ipc2581_path.display()
+        )
+    })?;
+    let kicad_pcb = std::fs::read(kicad_pcb_path)
+        .with_context(|| format!("Failed to read KiCad board {}", kicad_pcb_path.display()))?;
+    let resolver = pcb_step::cli::ModelResolverArgs {
+        project_models: true,
+        ..Default::default()
+    }
+    .build(kicad_pcb_path)
+    .unwrap_or_default();
+
+    let embedded =
+        pcb_ipc2581_tools::commands::embed_models::embed_models(&ipc_xml, &kicad_pcb, &resolver)
+            .context("Failed to embed 3D STEP models into IPC-2581 file")?;
+    if embedded.unique_models > 0 {
+        std::fs::write(ipc2581_path, embedded.xml.as_bytes()).with_context(|| {
+            format!(
+                "Failed to write IPC-2581 with embedded models to {}",
+                ipc2581_path.display()
+            )
+        })?;
+    }
+    for warning in &embedded.warnings {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
 }
