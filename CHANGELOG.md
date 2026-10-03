@@ -8,6 +8,20 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Changed
+
+- Synced the local-first Embedr CLI with upstream 0.4.109: `pcb open` opens and syncs KiCad projects (`.kicad_pro`); `pcb layout` syncs by editing the KiCad board file directly without KiCad's Python; faster `pcb build` and `pcb dfm`; `pcb ipc hydrate` for local BOM hydration manifests; IPC-2581 exports embed local 3D STEP models; `pcb gltf export` accepts standalone `.kicad_mod` footprints and emits per-layer copper with net IDs; and board-array, copper-balancing, and fab-drawing improvements. Preserved Windows cache junction fallback, packaged `lib/std`, local documentation and annular-ring fixes, and service removals.
+- `pcb ipc bom` exports from local IPC-2581 files only, including JLCPCB CSV, without availability lookups or service dependencies.
+- Adapted `pcb doc` remote documentation to the shared Git archive package cache.
+
+### Fixed
+
+- Schematic positions (`# pcb:sch` comments) are read from the whole file, not only from the trailing comment block, so text written after them (board placement comments, a note, appended code) no longer hides them. A save gathers them into the trailing block.
+- DFM annular-ring checks bound a hole's ring exactly with its own filled circular land, so a land drawn exactly at the limit passes instead of staying unresolved within the polygonal image's uncertainty.
+- `pcb doc --package @stdlib…` resolves the toolchain stdlib through a scratch workspace instead of writing `.pcb` links into the stdlib install, so it works when the runtime is installed read-only.
+- Relative imports across local packages use the discovered target package identity, including workspaces without a repository URL, while retaining dependency synchronization checks.
+- `pcb doc` reports optional IO and can evaluate one module with `--config` overrides, so mechanical mounting holes correctly show no electrical pins.
+
 ## [0.4.109] - 2026-12-04
 
 ### Changed
@@ -814,17 +828,6 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 - Stop PCB LSP evaluation memory growth and release evaluation caches between requests.
 - Preserve finished-board material when routing array clearance around plated edge pads.
 - Keep the exact round caps and thick arcs of thin strokes in STEP silkscreen and copper.
-
-### Changed
-
-- Synced the local-first Embedr CLI with upstream 0.4.53, including compiler/runtime, schematic repair, IPC-2581, STEP export, layout, and standard-library improvements, while preserving offline runtime packaging, generic Git dependency resolution, Windows cache behavior, and the removal of Diode-hosted service flows.
-- Preserved upstream's portable IPC-2581 BOM extraction for WASM exports without restoring hosted availability lookups or authentication.
-
-### Fixed
-
-- Shortened the Windows release build's Cargo checkout path and enabled Git long-path support for large upstream dependencies.
-- Made the Linux and macOS release checksum files directly verifiable beside their downloaded archives.
-- KiCad imports avoid redundant prelude loads, and LSP evaluation keeps structurally valid imported schematics renderable while reporting incomplete BOM sourcing diagnostics.
 
 ## [0.4.53] - 2026-09-14
 
