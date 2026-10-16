@@ -717,6 +717,12 @@ impl EvalContextConfig {
             .canonicalize(&current_dir.join(&path))?;
         let canonical_root = context.file_provider.canonicalize(scope.root())?;
 
+        crate::validate_path_case_with_canonical(&path, &canonical_resolved)?;
+
+        // The load crosses a package boundary when the target is owned by a
+        // different package than the current file — judged first by the frozen
+        // package scopes, then by the (possibly finer-grained) workspace
+        // package map.
         let target_root = self
             .package_scope_for_file(&canonical_resolved)
             .map(|s| canonical_or_self(s.root(), context.file_provider));
@@ -733,26 +739,50 @@ impl EvalContextConfig {
         }
 
         if crosses {
-            let current_url = self
+            let target_url = if self
                 .resolution
-                .package_url_for_file(
-                    &context.current_file,
-                    self.active_root_package.as_deref(),
-                    self.file_provider(),
-                )
-                .ok_or_else(|| {
-                    anyhow!(
-                        "Cannot determine package URL for '{}'",
-                        context.current_file.display()
+                .workspace_package_url_for_path(self.file_provider(), &canonical_resolved)
+                .is_some()
+            {
+                // Local package identities need not share a URL prefix. In a
+                // repository-free workspace the root is `workspace`, while a
+                // child can be `components/Sensor`. Use the same owning-package
+                // index as stable file URIs, then enforce declared dependencies
+                // through the normal URL resolver below.
+                self.resolution
+                    .format_package_uri(&canonical_resolved)
+                    .and_then(|uri| {
+                        uri.strip_prefix(pcb_sch::PACKAGE_URI_PREFIX)
+                            .map(str::to_owned)
+                    })
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "Cannot determine package URL for '{}'",
+                            canonical_resolved.display()
+                        )
+                    })?
+            } else {
+                let current_url = self
+                    .resolution
+                    .package_url_for_file(
+                        &context.current_file,
+                        self.active_root_package.as_deref(),
+                        self.file_provider(),
                     )
-                })?;
-            let dir_url = current_url
-                .rsplit_once('/')
-                .map_or(current_url.as_str(), |(d, _)| d);
-            let target_url = crate::normalize_url_path(&format!(
-                "{dir_url}/{}",
-                path.to_string_lossy().replace('\\', "/")
-            ))?;
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "Cannot determine package URL for '{}'",
+                            context.current_file.display()
+                        )
+                    })?;
+                let dir_url = current_url
+                    .rsplit_once('/')
+                    .map_or(current_url.as_str(), |(d, _)| d);
+                crate::normalize_url_path(&format!(
+                    "{dir_url}/{}",
+                    path.to_string_lossy().replace('\\', "/")
+                ))?
+            };
             context.push_spec(LoadSpec::Package {
                 package: target_url,
                 path: PathBuf::new(),
@@ -760,7 +790,6 @@ impl EvalContextConfig {
             return self.resolve_url(context);
         }
 
-        crate::validate_path_case_with_canonical(&path, &canonical_resolved)?;
         Ok(canonical_resolved)
     }
 
