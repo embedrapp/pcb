@@ -64,7 +64,9 @@ rec! {
     #[derive(Debug, Clone)] pub(super) struct Hole { pub class: HoleClass, pub center: Point, pub diameter_mm: f64, pub meta: DrillMeta }
     #[derive(Debug, Clone)] pub(super) struct Slot { pub plating: PlatingKind, pub nominal_width_mm: Option<f64>, pub outline: ContourSet, pub meta: DrillMeta }
     #[derive(Debug, Clone)] pub(super) struct SlotWidth { pub width: Distance, pub disk: WidthDisk }
-    #[derive(Debug, Clone)] pub(super) struct Land { pub id: LandId, pub bbox: BBox, pub center: Point, pub image: Option<ContourSet>, pub step: Option<Symbol>, pub padstack: Symbol, pub primitive_ref: Option<Symbol>, pub net: Option<Symbol>, pub reference_designator: Option<Symbol>, pub pin: Option<Symbol>, pub source_set_index: u32, pub source_feature_index: u32, pub provenance: SourceLocator }
+    #[derive(Debug, Clone)] pub(super) struct Land { pub id: LandId, pub bbox: BBox, pub center: Point, pub image: Option<ContourSet>, pub step: Option<Symbol>, pub padstack: Symbol, pub primitive_ref: Option<Symbol>, pub net: Option<Symbol>, pub reference_designator: Option<Symbol>, pub pin: Option<Symbol>, pub source_set_index: u32, pub source_feature_index: u32, pub provenance: SourceLocator, pub disk: Option<LandDisk> }
+    /// A copper disk known to lie wholly inside a layer's final copper.
+    #[derive(Debug, Clone, Copy, PartialEq)] pub(super) struct LandDisk { pub center: Point, pub radius_mm: f64 }
     #[derive(Debug)] pub(super) struct CopperLayer { pub layer: LayerRef, pub position: super::pdk::LayerPosition, pub copper_weight_oz: Option<f64>, pub image: ContourSet, pub boundary: PreparedRegion, pub scene_source: Option<ipc::Document>, pub conductors: Vec<CopperConductor>, pub conductors_near: BBoxIndex, pub net_shorts: Vec<NetShort>, pub piece_pairs: usize, pub lands: Vec<Land> }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub(super) struct ConductorId { pub step: Option<Symbol>, pub instance: Option<u32>, pub kind: ConductorKind }
     #[derive(Debug)] pub(super) struct CopperConductor { pub id: ConductorId, pub branch: Option<u32>, pub image: ContourSet, pub boundary: OnceLock<Box<PreparedRegion>> }
@@ -1564,6 +1566,19 @@ fn collect_copper_layer(
         .with_context(|| format!("failed to extract IPC-2581 copper layer '{name}'"))?;
     pcb_ir::dialects::ipc::process::expand_feature_placement_groups(&mut doc);
     let own_drilled = BBoxIndex::new(land_drilled.to_vec());
+    // Everything the composer can take copper away with: clear polarity,
+    // VOID shapes, and dark cutouts such as slots.
+    let clear: Vec<_> = doc
+        .features
+        .iter()
+        .filter(|f| {
+            f.polarity != Polarity::Dark
+                || f.clears_previous_in_set
+                || f.bucket == FeatureBucket::Cutout
+        })
+        .map(|f| f.bbox)
+        .collect();
+    let disk_slack_mm = source.resolution.accuracy.max_error_mm() + tol::REGION_MM;
     let mut lands = Vec::new();
     for f in &doc.features {
         if f.kind != FeatureKind::Padstack
@@ -1602,6 +1617,7 @@ fn collect_copper_layer(
             source_set_index: f.source.set_index,
             source_feature_index: f.source.feature_index,
             provenance: feature_provenance(source, name, f),
+            disk: land_disk(f, &clear, disk_slack_mm),
         });
     }
     pcb_ir::dialects::ipc::process::normalize_for_artwork(&mut doc, source.resolution)?;
@@ -2034,6 +2050,30 @@ fn stack_side(ordinal: usize, total: usize) -> &'static str {
     } else {
         "inner"
     }
+}
+
+/// The exact disk of a circular land, if its stated shape agrees with its
+/// geometry and nothing of clear polarity on the layer reaches it: dark
+/// copper composed over it can only add, so the disk stays copper.
+fn land_disk(feature: &Feature, clear: &[BBox], slack_mm: f64) -> Option<LandDisk> {
+    let Some(SimpleShape::Circle { diameter }) = feature.shape else {
+        return None;
+    };
+    let radius_mm = diameter / 2.0;
+    let bbox = feature.bbox;
+    let stated = radius_mm > 0.0
+        && bbox.center().distance_to(feature.center) <= slack_mm
+        && (bbox.width() - diameter).abs() <= 2.0 * slack_mm
+        && (bbox.height() - diameter).abs() <= 2.0 * slack_mm;
+    let reach = BBox::new(
+        Point::new(feature.center.x - radius_mm, feature.center.y - radius_mm),
+        Point::new(feature.center.x + radius_mm, feature.center.y + radius_mm),
+    )
+    .expand(slack_mm);
+    (stated && !clear.iter().any(|cut| cut.intersects(reach))).then_some(LandDisk {
+        center: feature.center,
+        radius_mm,
+    })
 }
 
 fn opens_mask(f: &Feature) -> bool {
