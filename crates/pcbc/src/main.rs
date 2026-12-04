@@ -29,6 +29,7 @@ mod fmt;
 mod freerouting;
 mod gerber;
 mod gltf;
+mod http;
 mod import;
 mod info;
 mod inspect;
