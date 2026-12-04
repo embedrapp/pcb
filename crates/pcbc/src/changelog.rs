@@ -26,7 +26,7 @@ pub fn execute(args: ChangelogArgs) -> Result<()> {
 }
 
 fn fetch_changelog() -> Result<String> {
-    pcb_diode_api::http_client_builder()
+    crate::http::http_client_builder()
         .build()
         .context("Failed to create HTTP client")?
         .get(CHANGELOG_URL)

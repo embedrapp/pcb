@@ -425,15 +425,6 @@ fn print_component_count(file_name: &str, count: usize) {
     );
 }
 
-pub fn print_build_success(file_name: &str, schematic: &Schematic) {
-    let count = schematic
-        .instances
-        .values()
-        .filter(|i| i.kind == pcb_sch::InstanceKind::Component)
-        .count();
-    print_component_count(file_name, count);
-}
-
 enum TargetOutput {
     Netlist(Result<String>),
     Components(usize),

@@ -1703,7 +1703,7 @@ Component(
             "a structurally valid schematic must remain renderable"
         );
         assert!(response.diagnostics.iter().any(|diagnostic| {
-            diagnostic.level == "error" && diagnostic.message.contains("missing part information")
+            diagnostic.level == "warning" && diagnostic.message.contains("missing part information")
         }));
 
         Ok(())
