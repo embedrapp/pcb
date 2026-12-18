@@ -10,7 +10,8 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 
 ### Changed
 
-- Synced the local-first Embedr CLI with upstream 0.4.109: `pcb open` opens and syncs KiCad projects (`.kicad_pro`); `pcb layout` syncs by editing the KiCad board file directly without KiCad's Python; faster `pcb build` and `pcb dfm`; `pcb ipc hydrate` for local BOM hydration manifests; IPC-2581 exports embed local 3D STEP models; `pcb gltf export` accepts standalone `.kicad_mod` footprints and emits per-layer copper with net IDs; and board-array, copper-balancing, and fab-drawing improvements. Preserved Windows cache junction fallback, packaged `lib/std`, local documentation and annular-ring fixes, and service removals.
+- Synced the local-first Embedr CLI with upstream 0.4.117: ODB++ export from IPC-2581 (`pcb ipc2581 odb`) with `pcb odb validate` and `pcb odb render`; `pcb ipc2581 step` exports a board as a STEP assembly; faster board-array copper balancing and tab placement, board serial areas, and courtyard fixes; GLB previews survive failed STEP models and omit paste on DNP pads; and the Standard and Global DFM kits. Preserved Windows cache junction fallback, packaged `lib/std`, local documentation and annular-ring fixes, and service removals.
+- Kept the `pcb lsp` endpoints Embedr desktop uses (`zener/evaluate` with inputs and parameters, per-input `zener/netlistUpdated`, `viewer/getState`, and `pcb/savePositions`) after upstream removed them.
 - `pcb ipc bom` exports from local IPC-2581 files only, including JLCPCB CSV, without availability lookups or service dependencies.
 - Adapted `pcb doc` remote documentation to the shared Git archive package cache.
 
