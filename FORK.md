@@ -8,6 +8,7 @@ Use this guide when changing the fork or rebasing it onto `diodeinc/pcb`.
 The default `pcb` binary is local-first. It should keep:
 
 - `build`, `layout`, `fmt`, `open`, `info`, `import`, `doc`, `test`, `simulate`, `vendor`, `migrate`, `update`
+- local `odb` validation and `ipc2581 odb` export,
 - local `ipc2581` inspection/editing and BOM exports from local files, `gltf` export, built-in `rectify`, and `new component <DIR>` imports from local files
 - the embedded `lib/std` materialized into workspaces
 - local KiCad/library/dependency resolution needed for builds
@@ -63,6 +64,10 @@ If upstream changes `ensure_workspace_cache_symlink`, reconcile carefully and ru
 ## Schematic Position Comments
 
 Upstream reads `# pcb:sch` comments only from the trailing block of a file, so anything written after it (Embedr's `# pcb:brd` comments, an appended line of code) hides every saved position. This fork reads them anywhere in the file and gathers them into the trailing block on save (`crates/pcb-sch/src/position.rs`). Keep that when upstream changes `parse_position_comments` or `edit_position_comments`; the tests named `*_above_other_trailing_text_*` and `*_gathers_earlier_positions_*` cover it.
+
+## Embedr LSP Endpoints
+
+Embedr desktop drives the `pcb lsp` server with `zener/evaluate` (with `inputs`, returning `parameters`), `zener/netlistUpdated` per-input subscriptions, `viewer/getState`, and `pcb/savePositions`. Upstream 0.4.111 removed these as unused by its own viewer, along with the `# pcb:sch` write-side helpers (`edit_position_comments`, `symbol_id_to_comment_key`). This fork keeps them in `crates/pcb-zen/src/lsp/mod.rs` and `crates/pcb-sch/src/position.rs`; keep them when upstream changes the LSP. The `save_positions_*` tests in the LSP module cover `pcb/savePositions`.
 
 ## Dependency And Feature Rules
 

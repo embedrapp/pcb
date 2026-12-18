@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.109-embedr.1"
+version = "0.4.117-embedr.1"
 edition = "2024"
 repository = "https://github.com/embedrapp/pcb"
 homepage = "https://github.com/embedrapp/pcb"
@@ -79,7 +79,6 @@ httpmock = { version = "0.9", default-features = false }
 libm = { version = "0.2.16", default-features = false }
 log = "0.4.34"
 minijinja = { version = "3.0", features = ["serde"] }
-notify = "8.2"
 open = "5.4.4"
 path-slash = "0.2.1"
 termtree = "1"
