@@ -16,7 +16,7 @@ pub(super) fn migrate_kicad_projects(root: &Path) -> Result<Vec<(PathBuf, PathBu
     let mut renamed = Vec::new();
     for board in workspace.boards().values() {
         let zen = board.absolute_zen_path(&workspace.root);
-        let Some((path, name)) = declared_project(&zen)? else {
+        let DeclaredProject::Literal { path, name } = declared_project(&zen)? else {
             continue;
         };
         let directory = zen.parent().context("board file has no parent")?.join(path);
@@ -31,12 +31,24 @@ pub(super) fn migrate_kicad_projects(root: &Path) -> Result<Vec<(PathBuf, PathBu
     Ok(renamed)
 }
 
-/// The literal `path` and `name` of the board file's top-level `Board()`,
-/// `Project()` or `Layout()` call; none when the board file is missing.
-fn declared_project(zen: &Path) -> Result<Option<(String, String)>> {
+/// What a board file's top-level `Board()`, `Project()` or `Layout()` call says.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DeclaredProject {
+    /// No such call, or no such file.
+    None,
+    /// Both arguments are plain strings.
+    Literal { path: String, name: String },
+    /// Only evaluating the file tells its path and name.
+    Computed,
+}
+
+/// Read a board file's project declaration without evaluating it.
+pub(crate) fn declared_project(zen: &Path) -> Result<DeclaredProject> {
     let source = match fs::read_to_string(zen) {
         Ok(source) => source,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DeclaredProject::None);
+        }
         Err(error) => {
             return Err(error).with_context(|| format!("Failed to read {}", zen.display()));
         }
@@ -86,9 +98,12 @@ fn declared_project(zen: &Path) -> Result<Option<(String, String)>> {
                     _ => None,
                 }
             };
-            Some((
-                literal(1, &["path", "layout_path"])?,
-                literal(0, &["name"])?,
-            ))
-        }))
+            Some(
+                match (literal(1, &["path", "layout_path"]), literal(0, &["name"])) {
+                    (Some(path), Some(name)) => DeclaredProject::Literal { path, name },
+                    _ => DeclaredProject::Computed,
+                },
+            )
+        })
+        .unwrap_or(DeclaredProject::None))
 }

@@ -108,6 +108,7 @@ pub fn execute(args: ApplyArgs) -> Result<()> {
         Some(ApplyCommand::Schematic(args)) => {
             let layout_args = args.shared.layout_args(args.file.clone(), false);
             let design = layout::prepare_design(&layout_args)?;
+            design.require_own_project(&[pcb_sch::ATTR_SCHEMATIC_PATH], args.shared.offline)?;
             let result = apply_linked_schematic(&design.schematic)?;
             print_schematic_result(result.as_ref(), args.shared.format, &design.file_name)?;
             if !args.shared.no_open
@@ -123,6 +124,10 @@ pub fn execute(args: ApplyArgs) -> Result<()> {
                 .context("pcb apply requires FILE, `schematic FILE`, or `layout FILE`")?;
             let layout_args = args.shared.layout_args(file, args.check);
             let design = layout::prepare_design(&layout_args)?;
+            design.require_own_project(
+                &[pcb_sch::ATTR_SCHEMATIC_PATH, pcb_sch::ATTR_LAYOUT_PATH],
+                args.shared.offline,
+            )?;
             let schematic = apply_linked_schematic(&design.schematic)?;
             let layout = layout::apply_prepared(&layout_args, design)?;
             let project_to_open = if args.shared.no_open || args.check {

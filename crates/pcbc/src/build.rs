@@ -82,7 +82,7 @@ impl BuildEvalState {
         let in_rayon = rayon::current_thread_index().is_some();
         let (eval_result, spawned_preload) = ctx.eval_with_root_hook(|root_output| {
             (!in_rayon)
-                .then(|| resolve_root_schematic_project_path(root_output))
+                .then(|| resolve_root_path_property(root_output, pcb_sch::ATTR_SCHEMATIC_PATH))
                 .flatten()
                 .map(|path| {
                     std::thread::spawn(move || pcbc::kicad_schematic::KicadProject::load(&path))
@@ -242,12 +242,13 @@ fn finalize_diagnostics(
     failed
 }
 
-fn resolve_root_schematic_project_path(eval_output: &pcb_zen_core::EvalOutput) -> Option<PathBuf> {
+/// The absolute path in a root module property such as `layout_path`.
+pub(crate) fn resolve_root_path_property(
+    eval_output: &pcb_zen_core::EvalOutput,
+    property: &str,
+) -> Option<PathBuf> {
     let root = eval_output.sch_module();
-    let raw = root
-        .properties()
-        .get(pcb_sch::ATTR_SCHEMATIC_PATH)?
-        .unpack_str()?;
+    let raw = root.properties().get(property)?.unpack_str()?;
     if raw.starts_with(pcb_sch::PACKAGE_URI_PREFIX) {
         eval_output.resolution().resolve_package_uri(raw).ok()
     } else {

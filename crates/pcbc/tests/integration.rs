@@ -20,6 +20,7 @@ mod part;
 mod path;
 mod schematic_apply_common;
 mod schematic_apply_flow;
+mod shared_layout_folder;
 mod sim;
 mod simple;
 mod step;

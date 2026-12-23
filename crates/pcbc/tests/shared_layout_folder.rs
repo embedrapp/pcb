@@ -1,0 +1,243 @@
+#![cfg(not(target_os = "windows"))]
+
+//! Two boards that resolve to one KiCad project folder.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use pcb_test_utils::sandbox::Sandbox;
+
+const PCB_TOML: &str = r#"
+[workspace]
+pcb-version = "0.4"
+
+[board]
+name = "main"
+path = "main.zen"
+"#;
+
+fn board(declaration: &str, refs: &[&str]) -> String {
+    let parts: String = refs
+        .iter()
+        .map(|name| {
+            format!(
+                r#"
+Component(
+    name = "{name}",
+    prefix = "R",
+    footprint = File("test.kicad_mod"),
+    pin_defs = {{"P1": "1", "P2": "2"}},
+    pins = {{"P1": vcc, "P2": gnd}},
+)
+"#
+            )
+        })
+        .collect();
+    format!("{declaration}\nvcc = Net(\"VCC\")\ngnd = Net(\"GND\")\n{parts}")
+}
+
+const FOOTPRINT: &str = r#"(footprint "test"
+  (layer "F.Cu")
+  (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu"))
+  (pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu"))
+)
+"#;
+
+fn workspace() -> Sandbox {
+    let mut sandbox = Sandbox::new();
+    sandbox
+        .write("pcb.toml", PCB_TOML)
+        .write("test.kicad_mod", FOOTPRINT)
+        .write(
+            "main.zen",
+            board(
+                r#"Board(name="main", path="layout", layers=2)"#,
+                &["A", "B"],
+            ),
+        );
+    sandbox
+}
+
+/// Runs `pcbc ARGS`, returning whether it succeeded and what it printed to stderr.
+fn run(sandbox: &mut Sandbox, args: &[&str]) -> (bool, String) {
+    let output = sandbox
+        .run("pcbc", args)
+        .stderr_capture()
+        .stdout_capture()
+        .unchecked()
+        .run()
+        .expect("pcbc should execute");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn layout(sandbox: &mut Sandbox, file: &str) -> (bool, String) {
+    run(sandbox, &["layout", "--no-open", file])
+}
+
+fn assert_laid_out(sandbox: &mut Sandbox, file: &str) {
+    let (success, stderr) = layout(sandbox, file);
+    assert!(success, "{file}: {stderr}");
+}
+
+fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_second_board_never_writes_into_the_first_boards_folder() {
+    let mut sandbox = workspace();
+    sandbox
+        .write(
+            "jig.zen",
+            board(r#"Board(name="jig", path="./layout/", layers=2)"#, &["C"]),
+        )
+        .write(
+            "computed.zen",
+            board(
+                "FOLDER = \"lay\" + \"out\"\nBoard(name=\"computed\", path=FOLDER, layers=2)",
+                &["D"],
+            ),
+        );
+    let folder = sandbox.default_cwd().join("layout");
+    assert_laid_out(&mut sandbox, "main.zen");
+    let before = files(&folder);
+    assert!(before.contains_key("main.kicad_pcb"));
+
+    for (file, name) in [("jig.zen", "jig"), ("computed.zen", "computed")] {
+        for args in [
+            &["layout", "--no-open", file][..],
+            &["layout", "--check", file],
+            &["apply", "--no-open", file],
+        ] {
+            let (success, stderr) = run(&mut sandbox, args);
+            assert!(!success, "{args:?} should be refused");
+            assert!(
+                stderr.contains("Folder layout belongs to main.zen"),
+                "{stderr}"
+            );
+            assert!(
+                stderr.contains(&format!("\"layout-{name}\" for {file}")),
+                "{stderr}"
+            );
+            assert_eq!(files(&folder), before, "{args:?} changed main's files");
+        }
+    }
+
+    // The owner lays out again, and the second board gets on with its own folder.
+    assert_laid_out(&mut sandbox, "main.zen");
+    sandbox.write(
+        "jig.zen",
+        board(r#"Board(name="jig", path="layout-jig", layers=2)"#, &["C"]),
+    );
+    assert_laid_out(&mut sandbox, "jig.zen");
+    assert_eq!(files(&folder)["main.kicad_pcb"], before["main.kicad_pcb"]);
+}
+
+#[test]
+fn an_owner_with_a_computed_folder_keeps_it() {
+    let mut sandbox = workspace();
+    sandbox
+        .write(
+            "main.zen",
+            board(
+                "NAME = \"ma\" + \"in\"\nBoard(name=NAME, path=\"lay\" + \"out\", layers=2)",
+                &["A"],
+            ),
+        )
+        .write(
+            "jig.zen",
+            board(r#"Board(name="jig", path="layout", layers=2)"#, &["C"]),
+        );
+    assert_laid_out(&mut sandbox, "main.zen");
+    let (success, stderr) = layout(&mut sandbox, "jig.zen");
+    assert!(!success);
+    assert!(stderr.contains("belongs to main.zen"), "{stderr}");
+    assert_laid_out(&mut sandbox, "main.zen");
+}
+
+#[test]
+fn a_copied_source_with_the_same_board_name_does_not_take_the_folder() {
+    let mut sandbox = workspace();
+    sandbox.write(
+        "copy.zen",
+        board(r#"Board(name="main", path="layout", layers=2)"#, &["C"]),
+    );
+    assert_laid_out(&mut sandbox, "main.zen");
+    let (success, stderr) = layout(&mut sandbox, "copy.zen");
+    assert!(!success);
+    assert!(stderr.contains("belongs to main.zen"), "{stderr}");
+    // Its files already carry this name, so renaming them is no way out.
+    assert!(
+        stderr.contains("change the folder in main.zen instead."),
+        "{stderr}"
+    );
+    assert_laid_out(&mut sandbox, "main.zen");
+}
+
+#[test]
+fn a_renamed_board_keeps_its_folder_or_is_told_how_to() {
+    let mut sandbox = workspace();
+    let folder = sandbox.default_cwd().join("layout");
+    sandbox.write(
+        "board.zen",
+        board(r#"Board(name="old", path="layout", layers=2)"#, &["A"]),
+    );
+    std::fs::remove_file(sandbox.default_cwd().join("main.zen")).unwrap();
+    assert_laid_out(&mut sandbox, "board.zen");
+
+    // Alone in its folder, a renamed board carries on.
+    let renamed = board(r#"Board(name="new", path="layout", layers=2)"#, &["A"]);
+    sandbox.write("board.zen", &renamed);
+    assert_laid_out(&mut sandbox, "board.zen");
+
+    // Unless a source that may declare a board there cannot be read.
+    sandbox
+        .write("board.zen", renamed.replace("\"new\"", "\"newer\""))
+        .write(
+            "broken.zen",
+            "Board(name=\"broken\", path=missing, layers=2)",
+        );
+    let (success, stderr) = layout(&mut sandbox, "board.zen");
+    assert!(!success);
+    assert!(stderr.contains("broken.zen could not be read"), "{stderr}");
+    std::fs::remove_file(sandbox.default_cwd().join("broken.zen")).unwrap();
+
+    // Renamed again beside a board sharing the folder, the files name neither.
+    sandbox
+        .write("board.zen", renamed.replace("\"new\"", "\"newer\""))
+        .write(
+            "jig.zen",
+            board(r#"Board(name="jig", path="layout", layers=2)"#, &["C"]),
+        );
+    let before = files(&folder);
+    for file in ["board.zen", "jig.zen"] {
+        let (success, stderr) = layout(&mut sandbox, file);
+        assert!(!success);
+        assert!(stderr.contains("do not show which board"), "{stderr}");
+        assert_eq!(files(&folder), before);
+    }
+
+    // Following the advice, renaming the KiCad files settles it.
+    for (name, _) in before.iter().filter(|(name, _)| name.starts_with("old.")) {
+        std::fs::rename(
+            folder.join(name),
+            folder.join(name.replace("old.", "newer.")),
+        )
+        .unwrap();
+    }
+    assert_laid_out(&mut sandbox, "board.zen");
+    assert!(!layout(&mut sandbox, "jig.zen").0);
+}
