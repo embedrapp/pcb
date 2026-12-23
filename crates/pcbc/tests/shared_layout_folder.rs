@@ -270,12 +270,18 @@ fn a_folder_chosen_by_an_input_is_not_overwritten() {
             "may belong to main.zen",
         ),
     ] {
+        // Starlark allows a space before the arguments.
+        let config = if claim.starts_with("named") {
+            "config ("
+        } else {
+            "config("
+        };
         let mut sandbox = workspace();
         sandbox
             .write(
                 "main.zen",
                 board(
-                    &format!("rev = config(\"rev\", str, default=\"a\")\n{declaration}"),
+                    &format!("rev = {config}\"rev\", str, default=\"a\")\n{declaration}"),
                     &["A"],
                 ),
             )
@@ -393,6 +399,75 @@ Resistor(name="R1", value="{value}", package="0402", P1=Net("LEFT"), P2=Net("RIG
         assert!(stderr.contains("belongs to main.zen"), "{stderr}");
         assert_eq!(files(&folder), before, "{args:?} changed main's files");
     }
+    let (success, stderr) = run(&mut sandbox, &apply);
+    assert!(success, "{stderr}");
+}
+
+#[test]
+fn an_overwritten_project_goes_back_to_the_board_it_is_named_after() {
+    let mut sandbox = workspace();
+    sandbox
+        .write(
+            "main.zen",
+            board(
+                "rev = config(\"rev\", str, default=\"a\")\nBoard(name=\"main\", path=\"layout-\" + rev, layers=2)",
+                &["A"],
+            ),
+        )
+        .write(
+            "third.zen",
+            board(r#"Board(name="third", path="layout-b", layers=2)"#, &["C"]),
+        )
+        .write(
+            "jig.zen",
+            board(r#"Board(name="jig", path="layout-b", layers=2)"#, &["C"]),
+        );
+    let main = ["layout", "--no-open", "--config", "rev=b", "main.zen"];
+    let (success, stderr) = run(&mut sandbox, &main);
+    assert!(success, "{stderr}");
+    // What an earlier pcb left after laying out jig over main.
+    let project = sandbox.default_cwd().join("layout-b/main.kicad_pro");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    settings["text_variables"]["PCB_NAME"] = "jig".into();
+    std::fs::write(&project, settings.to_string()).unwrap();
+
+    let (success, stderr) = layout(&mut sandbox, "jig.zen");
+    assert!(!success);
+    assert!(stderr.contains("named after main.zen"), "{stderr}");
+}
+
+#[test]
+fn separate_layout_and_schematic_projects_keep_their_own_names() {
+    let mut sandbox = workspace();
+    let source = |declaration: &str| {
+        format!(
+            r#"{declaration}
+Resistor = Module("@stdlib/generics/Resistor.zen")
+Resistor(name="R1", value="1kohms", package="0402", P1=Net("LEFT"), P2=Net("RIGHT"))
+"#
+        )
+    };
+    sandbox
+        .write(
+            "main.zen",
+            source(
+                "Layout(name=\"board\", path=\"board-layout\")\nProject(name=\"sheet\", path=\"schematic\", layout=False)",
+            ),
+        )
+        .write(
+            "jig.zen",
+            source(r#"Project(name="jig", path="schematic", layout=False)"#),
+        );
+    let apply = ["apply", "--no-open", "main.zen"];
+    let (success, stderr) = run(&mut sandbox, &apply);
+    assert!(success, "{stderr}");
+    let (success, stderr) = run(
+        &mut sandbox,
+        &["apply", "schematic", "--no-open", "jig.zen"],
+    );
+    assert!(!success);
+    assert!(stderr.contains("belongs to main.zen"), "{stderr}");
     let (success, stderr) = run(&mut sandbox, &apply);
     assert!(success, "{stderr}");
 }

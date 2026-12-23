@@ -69,7 +69,12 @@ pub(crate) fn require_own_project(
         .collect();
     folders.dedup();
     for folder in folders {
-        require_own_folder(zen, &folder, project_name(design), offline)?;
+        let names = projects(design)
+            .into_iter()
+            .filter(|(other, _)| *other == folder)
+            .filter_map(|(_, name)| name)
+            .collect();
+        require_own_folder(zen, &folder, names, offline)?;
     }
     Ok(())
 }
@@ -77,7 +82,7 @@ pub(crate) fn require_own_project(
 fn require_own_folder(
     zen: &Path,
     folder: &Path,
-    name: Option<String>,
+    own_names: Vec<String>,
     offline: bool,
 ) -> Result<()> {
     // A folder that does not exist, or holds no board, is free.
@@ -94,7 +99,7 @@ fn require_own_folder(
     let workspace = get_workspace_info(&DefaultFileProvider::new(), &source)?;
     let mut boards = vec![Board {
         source: source.clone(),
-        names: name.into_iter().collect(),
+        names: own_names,
     }];
     let rank = boards[0].rank(&names);
     let mut named = None;
@@ -123,29 +128,6 @@ fn require_own_folder(
             .display()
             .to_string()
     };
-    if boards.len() == 1 {
-        let (other, claim) = match (named, unsure) {
-            (Some(other), _) => (other, "holds a board named after"),
-            (None, Some(other)) => (
-                other,
-                "holds a board that is not named after it and may belong to",
-            ),
-            (None, None) => return Ok(()),
-        };
-        bail!(
-            "Folder {} of {} {claim} {}: writing there would overwrite {}. Nothing was written. If these files are {}'s board{}. Otherwise give it its own folder, such as \"layout-{}\".",
-            show(&folder),
-            show(&source),
-            show(&other.source),
-            file_name(&existing.with_extension("kicad_pcb")),
-            show(&source),
-            rename_advice(&existing, &boards[0])
-                .unwrap_or_default()
-                .replacen(", or", ",", 1),
-            stem(&source),
-        );
-    }
-
     let best = names.iter().find_map(|name| {
         let score = boards.iter().map(|board| board.matches(name)).max()?;
         (score > 0).then_some((name, score))
@@ -169,8 +151,28 @@ fn require_own_folder(
             .copied()
             .find(|board| Some(&board.source) == primary.as_ref()),
     };
-    if owner.is_some_and(|owner| owner.source == source) {
-        return Ok(());
+    // Even then, a source whose folder is not known may have the better claim.
+    if boards.len() == 1 || owner.is_some_and(|owner| owner.source == source) {
+        let (other, claim) = match (named, unsure) {
+            (Some(other), _) => (other, "holds a board named after"),
+            (None, Some(other)) => (
+                other,
+                "holds a board that is not named after it and may belong to",
+            ),
+            (None, None) => return Ok(()),
+        };
+        bail!(
+            "Folder {} of {} {claim} {}: writing there would overwrite {}. Nothing was written. If these files are {}'s board{}. Otherwise give it its own folder, such as \"layout-{}\".",
+            show(&folder),
+            show(&source),
+            show(&other.source),
+            file_name(&existing.with_extension("kicad_pcb")),
+            show(&source),
+            rename_advice(&existing, &boards[0])
+                .unwrap_or_default()
+                .replacen(", or", ",", 1),
+            stem(&source),
+        );
     }
     let other = owner.unwrap_or_else(|| {
         candidates
@@ -203,16 +205,16 @@ fn relation(file: PathBuf, folder: &Path, recognised: bool, offline: bool) -> Re
     let is_folder = |path: &Path| path.canonicalize().is_ok_and(|path| path == folder);
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     let calls = declared_projects(&file).unwrap_or_default();
-    // Counts calls inside functions and conditions, and in sources that do not parse.
-    let mentions: usize = text
+    // Without whitespace, so `config ("x")` counts too.
+    let code: String = text
         .lines()
         .filter(|line| !line.trim_start().starts_with('#'))
-        .map(|line| {
-            ["Board(", "Project(", "Layout("]
-                .iter()
-                .map(|call| line.matches(call).count())
-                .sum::<usize>()
-        })
+        .flat_map(|line| line.chars().filter(|char| !char.is_whitespace()))
+        .collect();
+    // Counts calls inside functions and conditions, and in sources that do not parse.
+    let mentions: usize = ["Board(", "Project(", "Layout("]
+        .iter()
+        .map(|call| code.matches(call).count())
         .sum();
     // A plain path relative to the file, unlike a package URI.
     let literal_folder = |path: &Option<String>| {
@@ -243,21 +245,24 @@ fn relation(file: PathBuf, folder: &Path, recognised: bool, offline: bool) -> Re
 
     let mut names: Vec<String> = calls.iter().filter_map(|call| call.name.clone()).collect();
     let all_named = calls.len() == mentions && names.len() == mentions;
-    let takes_config = text.contains("config(");
-    let any_name = match evaluate(&file, takes_config, offline) {
-        Some((folders, name)) => {
-            if folders.iter().any(|path| is_folder(path)) {
-                let names = name.into_iter().collect();
+    let any_name = match evaluate(&file, offline) {
+        Some(Evaluation {
+            projects,
+            takes_config,
+        }) => {
+            let (here, elsewhere): (Vec<_>, Vec<_>) =
+                projects.into_iter().partition(|(path, _)| is_folder(path));
+            if !here.is_empty() {
                 return Relation::Shares(Board {
                     source: file,
-                    names,
+                    names: here.into_iter().filter_map(|(_, name)| name).collect(),
                 });
             }
-            // Without inputs it always uses the folder just seen, or none.
-            if !takes_config || (folders.is_empty() && mentions == 0) {
+            // Without inputs it always uses the folders just seen, or none.
+            if !takes_config || (elsewhere.is_empty() && mentions == 0) {
                 return Relation::None;
             }
-            names.extend(name);
+            names.extend(elsewhere.into_iter().filter_map(|(_, name)| name));
             !all_named
         }
         None => {
@@ -272,7 +277,7 @@ fn relation(file: PathBuf, folder: &Path, recognised: bool, offline: bool) -> Re
                 });
             }
             // A source that takes inputs may be healthy and only lack them here.
-            mentions > 0 && !(takes_config && all_named)
+            mentions > 0 && !(code.contains("config(") && all_named)
         }
     };
     Relation::Unsure {
@@ -350,31 +355,48 @@ fn workspace_sources(root: &Path, source: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// The project folders and name a source declares when evaluated on its own.
-/// None when it fails, or needs `config()` values: those read as placeholders,
-/// so they would name the wrong folder.
-fn evaluate(
-    file: &Path,
+/// The folder and name of each KiCad project a design links.
+type Projects = Vec<(PathBuf, Option<String>)>;
+
+struct Evaluation {
+    projects: Projects,
+    /// Whether `config()` values could change them.
     takes_config: bool,
-    offline: bool,
-) -> Option<(Vec<PathBuf>, Option<String>)> {
-    let resolution = crate::resolve::resolve(Some(file), offline).ok()?;
-    let result = BuildEvalState::new(resolution).eval(file, SmallMap::new());
-    let output = result
-        .output
-        .filter(|_| !result.diagnostics.has_errors())
-        .filter(|output| !takes_config || output.signature.iter().all(|input| !input.required))?;
-    let folders = [pcb_sch::ATTR_LAYOUT_PATH, pcb_sch::ATTR_SCHEMATIC_PATH]
-        .iter()
-        .filter_map(|property| resolve_root_path_property(&output, property))
-        .collect();
-    Some((folders, project_name(&output)))
 }
 
-fn project_name(output: &EvalOutput) -> Option<String> {
-    let properties = output.sch_module().properties();
-    ["layout_name", "schematic_name"]
+/// Evaluate a source on its own. None when it fails, or needs `config()`
+/// values: those read as placeholders, so they would name the wrong folder.
+fn evaluate(file: &Path, offline: bool) -> Option<Evaluation> {
+    let resolution = crate::resolve::resolve(Some(file), offline).ok()?;
+    let result = BuildEvalState::new(resolution).eval(file, SmallMap::new());
+    let output = result.output.filter(|_| !result.diagnostics.has_errors())?;
+    let mut config = output
+        .signature
         .iter()
-        .find_map(|key| properties.get(*key)?.unpack_str())
-        .map(str::to_string)
+        .filter(|input| !input.type_info.is_io_type())
+        .peekable();
+    let takes_config = config.peek().is_some();
+    if config.any(|input| input.required) {
+        return None;
+    }
+    Some(Evaluation {
+        projects: projects(&output),
+        takes_config,
+    })
+}
+
+/// A layout and a schematic may be separate projects, each with its own name.
+fn projects(output: &EvalOutput) -> Projects {
+    let properties = output.sch_module().properties();
+    [
+        (pcb_sch::ATTR_LAYOUT_PATH, "layout_name"),
+        (pcb_sch::ATTR_SCHEMATIC_PATH, pcb_sch::ATTR_SCHEMATIC_NAME),
+    ]
+    .iter()
+    .filter_map(|(path, name)| {
+        let folder = resolve_root_path_property(output, path)?;
+        let name = properties.get(*name).and_then(|name| name.unpack_str());
+        Some((folder, name.map(str::to_string)))
+    })
+    .collect()
 }
