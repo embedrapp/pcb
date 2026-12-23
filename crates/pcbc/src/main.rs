@@ -44,6 +44,7 @@ mod odb;
 mod open;
 #[path = "mod/mod.rs"]
 mod pcb_mod;
+mod project_owner;
 mod sim;
 mod step;
 mod test;

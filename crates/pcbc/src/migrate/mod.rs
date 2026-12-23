@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, value};
 
-mod kicad_projects;
+pub(crate) mod kicad_projects;
 
 type PcbLane = (u32, u32);
 

@@ -65,6 +65,14 @@ If upstream changes `ensure_workspace_cache_symlink`, reconcile carefully and ru
 
 Upstream reads `# pcb:sch` comments only from the trailing block of a file, so anything written after it (Embedr's `# pcb:brd` comments, an appended line of code) hides every saved position. This fork reads them anywhere in the file and gathers them into the trailing block on save (`crates/pcb-sch/src/position.rs`). Keep that when upstream changes `parse_position_comments` or `edit_position_comments`; the tests named `*_above_other_trailing_text_*` and `*_gathers_earlier_positions_*` cover it.
 
+## Shared Layout Folders
+
+Upstream updates whatever single KiCad project a layout folder holds. The fork
+first checks that it is the board's own (`crates/pcbc/src/project_owner.rs`), and
+Embedr desktop applies the same rule before it calls `pcb`. When syncing, keep the
+check ahead of every command that writes a linked project: `pcb layout`, and both
+the schematic and the layout half of `pcb apply`.
+
 ## Embedr LSP Endpoints
 
 Embedr desktop drives the `pcb lsp` server with `zener/evaluate` (with `inputs`, returning `parameters`), `zener/netlistUpdated` per-input subscriptions, `viewer/getState`, and `pcb/savePositions`. Upstream 0.4.111 removed these as unused by its own viewer, along with the `# pcb:sch` write-side helpers (`edit_position_comments`, `symbol_id_to_comment_key`). This fork keeps them in `crates/pcb-zen/src/lsp/mod.rs` and `crates/pcb-sch/src/position.rs`; keep them when upstream changes the LSP. The `save_positions_*` tests in the LSP module cover `pcb/savePositions`.

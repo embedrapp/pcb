@@ -16,7 +16,10 @@ pub(super) fn migrate_kicad_projects(root: &Path) -> Result<Vec<(PathBuf, PathBu
     let mut renamed = Vec::new();
     for board in workspace.boards().values() {
         let zen = board.absolute_zen_path(&workspace.root);
-        let Some((path, name)) = declared_project(&zen)? else {
+        let Some((path, name)) = declared_projects(&zen)?
+            .into_iter()
+            .find_map(|project| Some((project.path?, project.name?)))
+        else {
             continue;
         };
         let directory = zen.parent().context("board file has no parent")?.join(path);
@@ -31,12 +34,20 @@ pub(super) fn migrate_kicad_projects(root: &Path) -> Result<Vec<(PathBuf, PathBu
     Ok(renamed)
 }
 
-/// The literal `path` and `name` of the board file's top-level `Board()`,
-/// `Project()` or `Layout()` call; none when the board file is missing.
-fn declared_project(zen: &Path) -> Result<Option<(String, String)>> {
+/// The arguments of a `Board()`, `Project()` or `Layout()` call that are plain strings.
+pub(crate) struct DeclaredProject {
+    pub(crate) path: Option<String>,
+    pub(crate) name: Option<String>,
+}
+
+/// The board file's top-level project calls, read without evaluating it; none
+/// when the board file is missing.
+pub(crate) fn declared_projects(zen: &Path) -> Result<Vec<DeclaredProject>> {
     let source = match fs::read_to_string(zen) {
         Ok(source) => source,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
         Err(error) => {
             return Err(error).with_context(|| format!("Failed to read {}", zen.display()));
         }
@@ -48,7 +59,7 @@ fn declared_project(zen: &Path) -> Result<Option<(String, String)>> {
         .with_context(|| format!("Failed to parse {}", zen.display()))?;
     Ok(top_level_stmts(ast.statement())
         .into_iter()
-        .find_map(|statement| {
+        .filter_map(|statement| {
             let expr = match &statement.node {
                 StmtP::Expression(expr) => expr,
                 StmtP::Assign(assign) => &assign.rhs,
@@ -86,9 +97,10 @@ fn declared_project(zen: &Path) -> Result<Option<(String, String)>> {
                     _ => None,
                 }
             };
-            Some((
-                literal(1, &["path", "layout_path"])?,
-                literal(0, &["name"])?,
-            ))
-        }))
+            Some(DeclaredProject {
+                path: literal(1, &["path", "layout_path"]),
+                name: literal(0, &["name"]),
+            })
+        })
+        .collect())
 }

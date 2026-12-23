@@ -111,6 +111,21 @@ pub(crate) struct PreparedDesign {
     pub(crate) eval_output: Option<pcb_zen_core::EvalOutput>,
 }
 
+impl PreparedDesign {
+    /// Fail before anything is written when a folder this design writes belongs to another board.
+    pub(crate) fn require_own_project(&self, properties: &[&str], offline: bool) -> Result<()> {
+        match &self.eval_output {
+            Some(output) => crate::project_owner::require_own_project(
+                &self.zen_path,
+                output,
+                properties,
+                offline,
+            ),
+            None => Ok(()),
+        }
+    }
+}
+
 pub fn execute(mut args: LayoutArgs) -> Result<()> {
     crate::file_walker::require_zen_file(&args.file)?;
 
@@ -120,6 +135,9 @@ pub fn execute(mut args: LayoutArgs) -> Result<()> {
     }
 
     let design = prepare_design(&args)?;
+    if !args.no_sync {
+        design.require_own_project(&[pcb_sch::ATTR_LAYOUT_PATH], args.offline)?;
+    }
     let result = apply_prepared(&args, design)?;
     // The result is reported before DRC so check runs still emit their
     // output (including --format json) when checks fail.
