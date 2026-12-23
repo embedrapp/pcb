@@ -89,7 +89,8 @@ fn migrate_names_kicad_projects_after_their_board() {
         )
         .write(
             "boards/Demo/Demo.zen",
-            "Board(\"Demo\", path = \"layout\", layers = 4)\n",
+            // The computed call is skipped, not taken for the board's.
+            "V = \"a\"\nLayout(name = V, path = \"mod-\" + V)\nBoard(\"Demo\", path = \"layout\", layers = 4)\n",
         )
         .write("boards/Demo/layout/layout.kicad_pro", project)
         .write("boards/Demo/layout/layout.kicad_pcb", "board")

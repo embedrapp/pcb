@@ -15,19 +15,36 @@ use starlark::collections::SmallMap;
 
 use crate::build::{BuildEvalState, resolve_root_path_property};
 use crate::file_walker::collect_zen_files;
-use crate::migrate::kicad_projects::{DeclaredProject, declared_project};
+use crate::migrate::kicad_projects::declared_projects;
 
-/// A source and the KiCad project it declares.
+/// A source and the names it gives the KiCad project it declares.
 struct Board {
     source: PathBuf,
-    name: Option<String>,
+    names: Vec<String>,
 }
 
 impl Board {
     fn matches(&self, name: &str) -> u8 {
-        2 * u8::from(self.name.as_deref() == Some(name))
+        2 * u8::from(self.names.iter().any(|own| own == name))
             + u8::from(self.source.file_stem() == Some(OsStr::new(name)))
     }
+
+    /// Which of the KiCad project's `names`, strongest first, is this board's.
+    fn rank(&self, names: &[String]) -> Option<usize> {
+        names.iter().position(|name| self.matches(name) > 0)
+    }
+}
+
+/// What another source has to do with a folder.
+enum Relation {
+    None,
+    Shares(Board),
+    /// Its folder depends on inputs or cannot be read, so it may be this one.
+    Unsure {
+        board: Board,
+        /// It could also give the project a name that `board` does not list.
+        any_name: bool,
+    },
 }
 
 /// Fail when a folder this design is about to write belongs to another board.
@@ -37,7 +54,8 @@ impl Board {
 /// `PCB_NAME` (written by every layout) names; a board is known by its declared
 /// name, then its source file name. A copied source that keeps the name leaves a
 /// tie, which goes to the workspace's own board. A board alone in its folder may
-/// be renamed freely, but files that name none of several boards could be any
+/// be renamed freely, unless the files are named after a source whose folder
+/// depends on its inputs. Files that name none of several boards could be any
 /// board's, so nobody writes over them.
 pub(crate) fn require_own_project(
     zen: &Path,
@@ -76,49 +94,26 @@ fn require_own_folder(
     let workspace = get_workspace_info(&DefaultFileProvider::new(), &source)?;
     let mut boards = vec![Board {
         source: source.clone(),
-        name,
+        names: name.into_iter().collect(),
     }];
-    let recognised = names.iter().any(|name| boards[0].matches(name) > 0);
-    let mut unreadable = Vec::new();
+    let rank = boards[0].rank(&names);
+    let mut named = None;
+    let mut unsure = None;
     for file in workspace_sources(&workspace.root, &source)? {
         if file == source {
             continue;
         }
-        let declared = declared_project(&file).unwrap_or(DeclaredProject::None);
-        let declared = match declared {
-            // Declared inside a function or an `if`, or in a source that does not parse.
-            DeclaredProject::None if mentions_project(&file) => DeclaredProject::Computed,
-            // Not simply relative to the file, such as a package URI.
-            DeclaredProject::Literal { path, .. }
-                if path.starts_with(['/', '@']) || path.contains([':', '\\']) =>
-            {
-                DeclaredProject::Computed
-            }
-            declared => declared,
-        };
-        let (folders, name) = match declared {
-            DeclaredProject::Literal { path, name } => {
-                let parent = file.parent().unwrap_or(Path::new(""));
-                (vec![parent.join(path)], Some(name))
-            }
-            // A helper may declare the board. That matters only when the files
-            // are not this board's.
-            DeclaredProject::None if recognised => continue,
-            declared => match evaluate(&file, offline) {
-                Some(project) => project,
-                None => {
-                    if declared == DeclaredProject::Computed {
-                        unreadable.push(file);
-                    }
-                    continue;
+        match relation(file, &folder, rank.is_some(), offline) {
+            Relation::None => {}
+            Relation::Shares(board) => boards.push(board),
+            Relation::Unsure { board, any_name } => {
+                let other = board.rank(&names);
+                if other.is_some_and(|other| rank.is_none_or(|rank| other < rank)) {
+                    named.get_or_insert(board);
+                } else if any_name && rank.is_none() {
+                    unsure.get_or_insert(board);
                 }
-            },
-        };
-        if folders
-            .iter()
-            .any(|other| other.canonicalize().is_ok_and(|other| other == folder))
-        {
-            boards.push(Board { source: file, name });
+            }
         }
     }
 
@@ -129,18 +124,26 @@ fn require_own_folder(
             .to_string()
     };
     if boards.len() == 1 {
-        if !recognised && let Some(file) = unreadable.first() {
-            bail!(
-                "Folder {} holds {}, which is not named after {}, and {} could not be read to tell whether it is that board's. Nothing was written. Fix {} and run this again{}.",
-                show(&folder),
-                file_name(&existing),
-                show(&source),
-                show(file),
-                show(file),
-                rename_advice(&existing, &boards[0]).unwrap_or_default(),
-            );
-        }
-        return Ok(());
+        let (other, claim) = match (named, unsure) {
+            (Some(other), _) => (other, "holds a board named after"),
+            (None, Some(other)) => (
+                other,
+                "holds a board that is not named after it and may belong to",
+            ),
+            (None, None) => return Ok(()),
+        };
+        bail!(
+            "Folder {} of {} {claim} {}: writing there would overwrite {}. Nothing was written. If these files are {}'s board{}. Otherwise give it its own folder, such as \"layout-{}\".",
+            show(&folder),
+            show(&source),
+            show(&other.source),
+            file_name(&existing.with_extension("kicad_pcb")),
+            show(&source),
+            rename_advice(&existing, &boards[0])
+                .unwrap_or_default()
+                .replacen(", or", ",", 1),
+            stem(&source),
+        );
     }
 
     let best = names.iter().find_map(|name| {
@@ -196,18 +199,99 @@ fn require_own_folder(
     )
 }
 
-fn mentions_project(source: &Path) -> bool {
-    std::fs::read_to_string(source).is_ok_and(|source| {
-        ["Board(", "Project(", "Layout("]
-            .iter()
-            .any(|call| source.contains(call))
-    })
+fn relation(file: PathBuf, folder: &Path, recognised: bool, offline: bool) -> Relation {
+    let is_folder = |path: &Path| path.canonicalize().is_ok_and(|path| path == folder);
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let calls = declared_projects(&file).unwrap_or_default();
+    // Counts calls inside functions and conditions, and in sources that do not parse.
+    let mentions: usize = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .map(|line| {
+            ["Board(", "Project(", "Layout("]
+                .iter()
+                .map(|call| line.matches(call).count())
+                .sum::<usize>()
+        })
+        .sum();
+    // A plain path relative to the file, unlike a package URI.
+    let literal_folder = |path: &Option<String>| {
+        let path = path.as_deref()?;
+        let plain = !path.starts_with(['/', '@']) && !path.contains([':', '\\']);
+        plain.then(|| file.parent().unwrap_or(Path::new("")).join(path))
+    };
+    if let [call] = calls.as_slice()
+        && mentions == 1
+        && let Some(path) = literal_folder(&call.path)
+    {
+        if !is_folder(&path) {
+            return Relation::None;
+        }
+        if let Some(name) = &call.name {
+            let names = vec![name.clone()];
+            return Relation::Shares(Board {
+                source: file,
+                names,
+            });
+        }
+    }
+    // A helper may declare the board. That matters only when the files are not
+    // the design's own.
+    if mentions == 0 && recognised {
+        return Relation::None;
+    }
+
+    let mut names: Vec<String> = calls.iter().filter_map(|call| call.name.clone()).collect();
+    let all_named = calls.len() == mentions && names.len() == mentions;
+    let takes_config = text.contains("config(");
+    let any_name = match evaluate(&file, takes_config, offline) {
+        Some((folders, name)) => {
+            if folders.iter().any(|path| is_folder(path)) {
+                let names = name.into_iter().collect();
+                return Relation::Shares(Board {
+                    source: file,
+                    names,
+                });
+            }
+            // Without inputs it always uses the folder just seen, or none.
+            if !takes_config || (folders.is_empty() && mentions == 0) {
+                return Relation::None;
+            }
+            names.extend(name);
+            !all_named
+        }
+        None => {
+            if let Some(call) = calls
+                .iter()
+                .find(|call| literal_folder(&call.path).is_some_and(|path| is_folder(&path)))
+            {
+                let names = call.name.iter().cloned().collect();
+                return Relation::Shares(Board {
+                    source: file,
+                    names,
+                });
+            }
+            // A source that takes inputs may be healthy and only lack them here.
+            mentions > 0 && !(takes_config && all_named)
+        }
+    };
+    Relation::Unsure {
+        board: Board {
+            source: file,
+            names,
+        },
+        any_name,
+    }
 }
 
 /// How to make the folder's files `board`'s: name them after it, unless they are.
 fn rename_advice(existing: &Path, board: &Board) -> Option<String> {
     let from = stem(existing);
-    let to = board.name.clone().unwrap_or_else(|| stem(&board.source));
+    let to = board
+        .names
+        .first()
+        .cloned()
+        .unwrap_or_else(|| stem(&board.source));
     (from != to).then(|| format!(", or rename its {from}.kicad_* files to {to}.kicad_*"))
 }
 
@@ -267,11 +351,19 @@ fn workspace_sources(root: &Path, source: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// The project folders and name a source declares when evaluated on its own.
-fn evaluate(file: &Path, offline: bool) -> Option<(Vec<PathBuf>, Option<String>)> {
+/// None when it fails, or needs `config()` values: those read as placeholders,
+/// so they would name the wrong folder.
+fn evaluate(
+    file: &Path,
+    takes_config: bool,
+    offline: bool,
+) -> Option<(Vec<PathBuf>, Option<String>)> {
     let resolution = crate::resolve::resolve(Some(file), offline).ok()?;
-    let output = BuildEvalState::new(resolution)
-        .eval(file, SmallMap::new())
-        .output?;
+    let result = BuildEvalState::new(resolution).eval(file, SmallMap::new());
+    let output = result
+        .output
+        .filter(|_| !result.diagnostics.has_errors())
+        .filter(|output| !takes_config || output.signature.iter().all(|input| !input.required))?;
     let folders = [pcb_sch::ATTR_LAYOUT_PATH, pcb_sch::ATTR_SCHEMATIC_PATH]
         .iter()
         .filter_map(|property| resolve_root_path_property(&output, property))

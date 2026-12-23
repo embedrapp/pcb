@@ -212,7 +212,7 @@ fn a_renamed_board_keeps_its_folder_or_is_told_how_to() {
         );
     let (success, stderr) = layout(&mut sandbox, "board.zen");
     assert!(!success);
-    assert!(stderr.contains("broken.zen could not be read"), "{stderr}");
+    assert!(stderr.contains("may belong to broken.zen"), "{stderr}");
     std::fs::remove_file(sandbox.default_cwd().join("broken.zen")).unwrap();
 
     // Renamed again beside a board sharing the folder, the files name neither.
@@ -240,4 +240,159 @@ fn a_renamed_board_keeps_its_folder_or_is_told_how_to() {
     }
     assert_laid_out(&mut sandbox, "board.zen");
     assert!(!layout(&mut sandbox, "jig.zen").0);
+}
+
+/// A board's KiCad files are named `old`, and the board alone in the folder `new`.
+fn renamed_board() -> Sandbox {
+    let mut sandbox = workspace();
+    std::fs::remove_file(sandbox.default_cwd().join("main.zen")).unwrap();
+    sandbox.write(
+        "board.zen",
+        board(r#"Board(name="old", path="layout", layers=2)"#, &["A"]),
+    );
+    assert_laid_out(&mut sandbox, "board.zen");
+    sandbox.write(
+        "board.zen",
+        board(r#"Board(name="new", path="layout", layers=2)"#, &["A"]),
+    );
+    sandbox
+}
+
+#[test]
+fn a_folder_chosen_by_an_input_is_not_overwritten() {
+    for (declaration, claim) in [
+        (
+            r#"Board(name="main", path="layout-" + rev, layers=2)"#,
+            "named after main.zen",
+        ),
+        (
+            r#"Board(name="x-" + rev, path="layout-" + rev, layers=2)"#,
+            "may belong to main.zen",
+        ),
+    ] {
+        let mut sandbox = workspace();
+        sandbox
+            .write(
+                "main.zen",
+                board(
+                    &format!("rev = config(\"rev\", str, default=\"a\")\n{declaration}"),
+                    &["A"],
+                ),
+            )
+            .write(
+                "jig.zen",
+                board(r#"Board(name="jig", path="layout-b", layers=2)"#, &["C"]),
+            );
+        let main = ["layout", "--no-open", "--config", "rev=b", "main.zen"];
+        let (success, stderr) = run(&mut sandbox, &main);
+        assert!(success, "{stderr}");
+        let folder = sandbox.default_cwd().join("layout-b");
+        let before = files(&folder);
+
+        let (success, stderr) = layout(&mut sandbox, "jig.zen");
+        assert!(!success, "{declaration}");
+        assert!(stderr.contains(claim), "{stderr}");
+        assert_eq!(files(&folder), before);
+        let (success, stderr) = run(&mut sandbox, &main);
+        assert!(success, "{stderr}");
+    }
+}
+
+#[test]
+fn modules_that_need_inputs_do_not_stop_a_renamed_board() {
+    let mut sandbox = renamed_board();
+    sandbox
+        .write(
+            "m1.zen",
+            "variant = config(\"variant\", str)\nLayout(name=\"mod\", path=\"layout/\" + variant)\n",
+        )
+        .write(
+            "m2.zen",
+            "n = config(\"n\", int)\nif n < 1:\n    fail(\"n\")\nLayout(name=\"mod\", path=\"m\" + str(n))\n",
+        )
+        .write(
+            "m3.zen",
+            "n = config(\"n\", int)\nLayout(name=\"mod\")\nif n < 1:\n    fail(\"n\")\n",
+        );
+    assert_laid_out(&mut sandbox, "board.zen");
+}
+
+#[test]
+fn every_project_call_in_a_source_counts() {
+    let mut sandbox = workspace();
+    sandbox
+        .write(
+            "main.zen",
+            board(
+                "Layout(name=\"x\", path=\"other\")\nBoard(name=\"main\", path=\"layout\", layers=2)",
+                &["A"],
+            ),
+        )
+        .write(
+            "jig.zen",
+            board(r#"Board(name="jig", path="layout", layers=2)"#, &["C"]),
+        );
+    assert_laid_out(&mut sandbox, "main.zen");
+    let folder = sandbox.default_cwd().join("layout");
+    let before = files(&folder);
+    let (success, stderr) = layout(&mut sandbox, "jig.zen");
+    assert!(!success);
+    assert!(stderr.contains("belongs to main.zen"), "{stderr}");
+    assert_eq!(files(&folder), before);
+}
+
+#[test]
+fn apply_never_writes_another_boards_schematic() {
+    let source = |declaration: &str, value: &str| {
+        format!(
+            r#"{declaration}
+Resistor = Module("@stdlib/generics/Resistor.zen")
+Resistor(name="R1", value="{value}", package="0402", P1=Net("LEFT"), P2=Net("RIGHT"))
+"#
+        )
+    };
+    let mut sandbox = workspace();
+    sandbox
+        .write(
+            "main.zen",
+            source(
+                r#"Board(name="main", path="layout", layers=2, schematic=True)"#,
+                "1kohms",
+            ),
+        )
+        .write(
+            "jig.zen",
+            source(
+                r#"Board(name="jig", path="layout", layers=2, schematic=True)"#,
+                "2kohms",
+            ),
+        )
+        // Links a schematic only, so no layout check can refuse it.
+        .write(
+            "sheet.zen",
+            source(
+                r#"Project(name="sheet", path="layout", layout=False)"#,
+                "3kohms",
+            ),
+        );
+    let apply = ["apply", "--no-open", "main.zen"];
+    let (success, stderr) = run(&mut sandbox, &apply);
+    assert!(success, "{stderr}");
+    let folder = sandbox.default_cwd().join("layout");
+    let before = files(&folder);
+    assert!(before.contains_key("main.kicad_sch"));
+
+    for args in [
+        &["apply", "schematic", "--no-open", "jig.zen"][..],
+        &["apply", "--no-open", "jig.zen"],
+        &["apply", "schematic", "--no-open", "sheet.zen"],
+        &["apply", "--no-open", "sheet.zen"],
+    ] {
+        let (success, stderr) = run(&mut sandbox, args);
+        assert!(!success, "{args:?} should be refused");
+        assert!(stderr.contains("belongs to main.zen"), "{stderr}");
+        assert_eq!(files(&folder), before, "{args:?} changed main's files");
+    }
+    let (success, stderr) = run(&mut sandbox, &apply);
+    assert!(success, "{stderr}");
 }
