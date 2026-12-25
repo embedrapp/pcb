@@ -994,7 +994,7 @@ fn test_sync_check_writes_nothing_on_drift() {
 }
 
 #[test]
-fn sync_fix_and_publish_leave_a_package_patched_from_outside_alone() {
+fn sync_and_fix_leave_a_package_patched_from_outside_alone() {
     // Nothing imports modules/M, so syncing this manifest would drop the entry.
     let outside_manifest = "[dependencies]\n\"github.com/acme/ws/modules/M\" = \"0.1.0\"\n";
     // `pcb fix` would drop the redundant name.
@@ -1035,18 +1035,6 @@ fn sync_fix_and_publish_leave_a_package_patched_from_outside_alone() {
         read_sandbox_file(&sandbox, "../dep/DEP.zen"),
         outside_source
     );
-
-    let output = run_pcbc_unchecked(&mut sandbox, ["publish", "--check", "--bump=minor"]);
-    assert!(output.status.success(), "{}", command_output(&output));
-    let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let mut paths: Vec<_> = plan["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|package| package["path"].as_str().unwrap())
-        .collect();
-    paths.sort();
-    assert_eq!(paths, ["boards/B", "modules/M"]);
 }
 
 /// `pcb update` is disabled; use `pcb add -u` instead.

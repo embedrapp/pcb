@@ -1140,36 +1140,46 @@ fn import_keeps_instance_sourcing_designators_and_bom_membership() {
     assert!(build.status.success(), "build failed:\n{build_stderr}");
     assert!(!build_stderr.contains("bom."), "{build_stderr}");
 
-    let bom = sandbox
-        .run("pcbc", ["bom", "out/layout.zen", "--offline", "-f", "json"])
+    // This fork has no top-level `bom`; the netlist carries the same sourcing.
+    let netlist = sandbox
+        .run(
+            "pcbc",
+            ["build", "out/layout.zen", "--offline", "--netlist"],
+        )
         .stdout_capture()
         .stderr_capture()
         .unchecked()
         .run()
         .unwrap();
     assert!(
-        bom.status.success(),
+        netlist.status.success(),
         "{}",
-        String::from_utf8_lossy(&bom.stderr)
+        String::from_utf8_lossy(&netlist.stderr)
     );
-    let bom: serde_json::Value = serde_json::from_slice(&bom.stdout).unwrap();
-    let members = bom
-        .as_array()
+    let netlist: serde_json::Value = serde_json::from_slice(&netlist.stdout).unwrap();
+    let members = netlist["instances"]
+        .as_object()
         .unwrap()
-        .iter()
-        .flat_map(|line| line["members"].as_array().unwrap())
-        .map(|member| {
+        .values()
+        .filter(|instance| instance["kind"] == "Component")
+        .map(|component| {
+            assert_ne!(
+                component["attributes"]["skip_bom"]["Boolean"], true,
+                "{component:#}"
+            );
             (
-                member["designator"].as_str().unwrap(),
-                member["mpn"].as_str().unwrap(),
-                member["manufacturer"].as_str().unwrap(),
+                component["reference_designator"].as_str().unwrap(),
+                component["attributes"]["mpn"]["String"].as_str().unwrap(),
+                component["attributes"]["manufacturer"]["String"]
+                    .as_str()
+                    .unwrap(),
             )
         })
         .collect::<BTreeSet<_>>();
     assert_eq!(
         members,
         BTreeSet::from(["R1", "R2", "R3"].map(|r| (r, "ERJ-2RKF1003X", "Panasonic"))),
-        "{bom:#}"
+        "{netlist:#}"
     );
 
     // The library definition comes first, then the placed instances.

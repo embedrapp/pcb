@@ -10,7 +10,7 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 
 ### Changed
 
-- Synced the local-first Embedr CLI with upstream 0.4.117: ODB++ export from IPC-2581 (`pcb ipc2581 odb`) with `pcb odb validate` and `pcb odb render`; `pcb ipc2581 step` exports a board as a STEP assembly; faster board-array copper balancing and tab placement, board serial areas, and courtyard fixes; GLB previews survive failed STEP models and omit paste on DNP pads; and the Standard and Global DFM kits. Preserved Windows cache junction fallback, packaged `lib/std`, local documentation and annular-ring fixes, and service removals.
+- Synced the local-first Embedr CLI with upstream 0.4.121: Switchyard interposers (`pcb ipc interposer --bed`, `--check`, `--project`, SWD muxing and probing, and fixture outputs); `--component-relief` for mouse-bite board arrays; stricter `[patch]` handling with paths outside the workspace; more reliable `pcb apply schematic`, `pcb layout` field and pick-and-place handling; and more accurate `pcb rectify` and STEP placement. Preserved Windows cache junction fallback, packaged `lib/std`, local documentation and annular-ring fixes, and service removals.
 - Kept the `pcb lsp` endpoints Embedr desktop uses (`zener/evaluate` with inputs and parameters, per-input `zener/netlistUpdated`, `viewer/getState`, and `pcb/savePositions`) after upstream removed them.
 - `pcb ipc bom` exports from local IPC-2581 files only, including JLCPCB CSV, without availability lookups or service dependencies.
 - Adapted `pcb doc` remote documentation to the shared Git archive package cache.
@@ -20,7 +20,6 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 - Schematic positions (`# pcb:sch` comments) are read from the whole file, not only from the trailing comment block, so text written after them (board placement comments, a note, appended code) no longer hides them. A save gathers them into the trailing block.
 - DFM annular-ring checks bound a hole's ring exactly with its own filled circular land, so a land drawn exactly at the limit passes instead of staying unresolved within the polygonal image's uncertainty.
 - `pcb doc --package @stdlib…` resolves the toolchain stdlib through a scratch workspace instead of writing `.pcb` links into the stdlib install, so it works when the runtime is installed read-only.
-- Relative imports across local packages use the discovered target package identity, including workspaces without a repository URL, while retaining dependency synchronization checks.
 - `pcb doc` reports optional IO and can evaluate one module with `--config` overrides, so mechanical mounting holes correctly show no electrical pins.
 
 ## [0.4.121] - 2026-12-25
